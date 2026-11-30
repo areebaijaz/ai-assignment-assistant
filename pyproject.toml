@@ -1,0 +1,27 @@
+[project]
+name = "ai-assignment-assited-agent"
+version = "0.1.0"
+description = "AI-powered academic assignment assistant built with Python, LangGraph, Gemini, Tavily, and Streamlit."
+readme = "README.md"
+authors = [
+    { name = "Areeba Ijaz" }
+]
+requires-python = ">=3.12"
+dependencies = [
+    "langchain>=1.4.4",
+    "langchain-google-genai>=4.4.1",
+    "langchain-tavily>=0.2.18",
+    "langgraph>=1.2.14",
+    "langgraph-checkpoint-sqlite>=3.1.1",
+    "python-docx>=1.2.0",
+    "python-dotenv>=1.2.4",
+    "reportlab>=5.1.0",
+    "streamlit>=1.65.0",
+]
+
+[dependency-groups]
+dev = [
+    "ipykernel>=7.4.0",
+    "notebook>=7.6.3",
+    "pypdf>=6.20.0",
+]

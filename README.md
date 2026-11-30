@@ -1,0 +1,285 @@
+# AI Assignment Assistant
+
+An AI-powered academic assignment assistant built with **Python, LangGraph, Gemini, Tavily and Streamlit**.
+
+You describe an assignment. The agent researches the topic on the web, writes a structured draft, evaluates it against your requirements, improves it automatically, and then **waits for your approval**. You can approve it or request specific changes. Once approved, the assignment is exported as a **Word document and a PDF**.
+
+---
+
+## The problem it solves
+
+A single LLM prompt for an assignment usually gives one unchecked answer. It may ignore required sections, invent sources, and leave you no way to steer it.
+
+This project turns assignment writing into a controlled workflow:
+
+- **Research first:** drafts are grounded in real web search results (Tavily), and the prompts forbid inventing references.
+- **Built-in quality check:** a separate evaluator checks every draft against the assignment's own requirements.
+- **Automatic improvement, with a limit:** failed drafts are revised up to a limit you choose.
+- **A human stays in control:** nothing is exported until you approve it, and your requested edits are applied as targeted changes rather than full rewrites.
+- **Progress is never lost:** the workflow state is saved to SQLite, so you can refresh the page and continue where you left off.
+
+---
+
+## Key features
+
+- **Assignment form:** topic, subject, deadline (date picker, past dates not allowed), description and requirements, and the maximum number of automatic revision rounds (1–5).
+- **Input validation** in both the UI and the workflow. Invalid input stops the workflow before any API call.
+- **Web research** with Tavily (5 results per search), used as context for writing and evaluation.
+- **Draft generation** with Google Gemini, following the required sections, word count and citation style.
+- **Structured evaluation** on four criteria (topic relevance, follows description, references match sources, methodology covered), with written feedback.
+- **Automatic optimization loop** that revises failing drafts until they pass or the revision limit is reached.
+- **Human-in-the-loop review:** approve the draft, or request changes in your own words.
+- **Targeted edits:** your feedback changes only the parts you asked about; everything else stays as it was.
+- **SQLite checkpointing** with resume after a browser refresh (`?thread_id=` in the URL).
+- **Recovery from failed change requests:** if a change request fails midway (for example a temporary AI service error), the app returns you to the feedback step with the original draft so you can submit again.
+- **DOCX and PDF export** with formatting, a "Submission deadline" line, safe and unique file names, and download buttons.
+- **Privacy-minded deadline handling:** the deadline is only added to the exported files. It is never sent to Gemini or Tavily.
+- **Reliability:** retries for failed web searches and empty AI responses, friendly error messages in the UI, and a DOCX download that still works if PDF generation fails.
+- **71 automated tests** that run offline: Gemini and Tavily are mocked, and all data goes to temporary folders.
+
+---
+
+## Technology stack
+
+| Area | Technology |
+|---|---|
+| Language | Python 3.12 |
+| Agent workflow | [LangGraph](https://github.com/langchain-ai/langgraph) (`StateGraph`, conditional edges, `interrupt`, `RetryPolicy`) |
+| LLM | Google Gemini (`gemini-3.1-flash-lite`) via LangChain (`langchain-google-genai`) |
+| Web research | Tavily Search (`langchain-tavily`) |
+| Structured output | Pydantic schema for the evaluator |
+| Persistence | SQLite via `langgraph-checkpoint-sqlite` |
+| Export | `python-docx` (Word), `reportlab` (PDF) |
+| User interface | Streamlit |
+| Configuration | `python-dotenv` |
+| Package management | [uv](https://docs.astral.sh/uv/) (`pyproject.toml` + `uv.lock`) |
+| Testing | `unittest`, Streamlit `AppTest`, `pypdf` (to read the exported PDFs in tests) |
+
+---
+
+## Workflow and architecture
+
+The workflow is a LangGraph `StateGraph`. The diagram below matches the edges of the compiled graph in `src/assignment_backend.py`:
+
+```mermaid
+flowchart TD
+    START([Start]) --> V[input_validation]
+    V -- invalid --> END([End])
+    V -- valid --> R[research_node<br/>Tavily search]
+    R --> G[generate_draft<br/>Gemini]
+    G --> E[evaluate_node<br/>Gemini, structured output]
+    E -- "failed and rounds left" --> O[optimize_node<br/>Gemini]
+    E -- "passed, or limit reached" --> H{{human_review_node<br/>interrupt}}
+    O -- automatic round --> E
+    O -- human feedback round --> EH[evaluate_after_human_edit]
+    EH --> H
+    H -- request_changes --> F{{get_feedback<br/>interrupt}}
+    F --> O
+    H -- approved --> X[export_assignment_node<br/>DOCX + PDF]
+    X --> END
+```
+
+| Node | What it does |
+|---|---|
+| `input_validation` | Checks that topic, subject, description and deadline are present and that the revision limit is at least 1. Invalid input goes straight to the end. |
+| `research_node` | Runs one Tavily search built from subject, topic and description. Tavily failures raise `ResearchError` and are retried (up to 3 attempts). |
+| `generate_draft` | Writes the draft with Gemini from the requirements and research findings. It is told not to invent references and to flag missing evidence. |
+| `evaluate_node` | Scores the draft on four criteria with structured output and gives feedback. |
+| `optimize_node` | Revises the draft. In automatic rounds it fixes the evaluator's issues. In human rounds it applies only your requested changes. |
+| `evaluate_after_human_edit` | Re-evaluates a human-requested edit, then returns directly to your review. |
+| `human_review_node` / `get_feedback` | LangGraph `interrupt`s that pause the workflow for your decision and your feedback text. |
+| `export_assignment_node` | Exports the approved draft to DOCX and PDF. Export errors are shown in the UI instead of crashing the app. |
+
+### Code layout
+- `src/assignment_backend.py`: graph, nodes, routing, checkpointer, and the wrapper functions the UI calls (`start_assignment`, `approve_assignment`, `request_changes`, `submit_human_feedback`, `restore_assignment`).
+- `src/export_assignment.py`: converts the Markdown draft to DOCX and PDF.
+- `src/app.py`: Streamlit UI with four stages: input, review, feedback, done.
+
+---
+
+## Human-in-the-loop approval and feedback
+
+After evaluation, the workflow **pauses** at `human_review_node`, and the review page shows:
+
+- the draft
+- the overall evaluation (*Passed* / *Needs work*), with each of the four criteria and the evaluator's feedback
+- how many automatic revision rounds were used, and the word count
+
+You then choose one of two options:
+
+- **Approve:** the workflow resumes and exports the draft.
+- **Request changes:** the workflow pauses again at `get_feedback`. You describe the changes, the optimizer applies them as a **targeted edit** (it is told to change only what you asked for), the edited draft is re-evaluated, and you return to the review page. You can request changes as many times as you need.
+
+Nothing is exported until you approve. While the workflow is waiting for feedback, the export step cannot run.
+
+---
+
+## Evaluation and optimization
+
+The evaluator returns a Pydantic `EvaluationSchema`:
+
+| Criterion | Meaning |
+|---|---|
+| `topic_relevance` | The draft fits the subject, topic and assignment goal |
+| `follows_description` | Every explicit requirement is met (length, format, sections). The real word count is passed to the evaluator. |
+| `references_ok` | Citations correspond to the actual research sources; citation markers alone are not enough |
+| `methodology_ok` | A methodology section is present and adequate *when the assignment requires one* |
+| `feedback` | Concrete, per-criterion suggestions |
+
+A draft **passes** only if all four criteria are true. If it fails and automatic rounds remain (`iterations < max_iterations`), `optimize_node` revises it using the evaluator's feedback, and it is evaluated again. When the draft passes or the limit is reached, it goes to human review. Only automatic rounds count toward the limit; your change requests do not.
+
+---
+
+## SQLite checkpointing and resume
+
+- Every workflow step is checkpointed to **`chatbot.db`** in the project root with LangGraph's `SqliteSaver`.
+- Each assignment is a separate thread. After generation, the thread ID is added to the page URL (`?thread_id=...`).
+- **Refreshing the page** restores the review, feedback or done stage of that thread.
+- The database and output paths are fixed to the project root, so they don't depend on the folder you launch from. For testing, they can be overridden with `ASSIGNMENT_DB_PATH` and `ASSIGNMENT_OUTPUT_DIR`.
+
+---
+
+## DOCX / PDF export
+
+Approved drafts are saved to the **`output/`** folder in the project root and offered as downloads.
+
+- **Supported Markdown:** headings (`#`, `##`, `###`), bullet lists, numbered lists, **bold**, *italic* and `inline code`.
+- **Deadline line:** `Submission deadline: 6 December 2026` (for example) is inserted under the title.
+- **File names:** created from the topic with unsafe characters removed. Duplicates get `_1`, `_2`, and so on, so existing files are never overwritten.
+- **Checks:** both files are checked after export. If the PDF fails, the Word document is still offered, with a warning.
+- **Missing files:** if an exported file is later missing on disk, the done page shows a clear message instead of an error.
+
+---
+
+## Project structure
+
+```
+ai-assignment-assistant/
+├── src/
+│   ├── app.py                    # Streamlit UI
+│   ├── assignment_backend.py     # LangGraph workflow + UI wrapper functions
+│   ├── export_assignment.py      # DOCX / PDF export
+│   └── .env.example              # Template for your API keys
+├── tests/                        # 71 offline tests (unittest)
+│   ├── test_deadline.py
+│   ├── test_feedback_recovery.py
+│   ├── test_manual_script.py
+│   ├── test_reliability.py
+│   └── test_workflow_paths.py
+├── scripts/
+│   └── run_workflow_manually.py  # Optional live end-to-end run (real API calls)
+├── notebooks/
+│   ├── README.md
+│   └── ai_assignment_backend.ipynb   # Early prototype, kept for reference only
+├── pyproject.toml
+├── uv.lock
+└── .python-version
+```
+
+These are created when you run the app and are excluded from Git: `src/.env`, `chatbot.db` (plus SQLite `-wal`/`-shm` files), `output/` and `scripts/manual_run/`.
+
+---
+
+## Installation and setup
+
+**Requirements:** Python 3.12 and [uv](https://docs.astral.sh/uv/getting-started/installation/).
+
+```bash
+git clone https://github.com/areebaijaz/ai-assignment-assistant.git
+cd ai-assignment-assistant
+uv sync
+```
+
+`uv sync` creates a virtual environment and installs the exact versions from `uv.lock`, including the development tools used by the tests.
+
+### Environment variables
+
+The app needs two API keys:
+
+| Variable | Where to get it |
+|---|---|
+| `GOOGLE_API_KEY` | [Google AI Studio](https://aistudio.google.com/apikey) |
+| `TAVILY_API_KEY` | [Tavily](https://app.tavily.com) |
+
+Copy the template **inside `src/`** and fill in your own keys:
+
+```bash
+# macOS / Linux
+cp src/.env.example src/.env
+
+# Windows (Command Prompt)
+copy src\.env.example src\.env
+```
+
+```dotenv
+GOOGLE_API_KEY=your-google-api-key-here
+TAVILY_API_KEY=your-tavily-api-key-here
+```
+
+`src/.env` is listed in `.gitignore`. Never commit real keys.
+
+---
+
+## Running the app
+
+From the project root:
+
+```bash
+uv run streamlit run src/app.py
+```
+
+Streamlit prints a local URL (by default `http://localhost:8501`). Then:
+
+1. Fill in the assignment details and click **Generate draft**.
+2. Review the draft and its evaluation.
+3. Click **Request changes** to describe edits, or **Approve** to export.
+4. Download the Word document and PDF.
+
+Each run makes real calls to the Gemini and Tavily APIs using your keys.
+
+---
+
+## Running the tests
+
+```bash
+uv run python -m unittest discover -s tests -v
+```
+
+**71 tests pass** in the latest verified run. The tests are fully offline:
+
+- Gemini and Tavily are replaced with scripted fakes, and the workflow tests block outbound network connections.
+- Every test uses a temporary SQLite database and output folder, so your real `chatbot.db` and `output/` are never touched.
+- They run the **real** LangGraph graph (nodes, routing, interrupts, retries) and the **real** Streamlit app through `AppTest`.
+
+They cover:
+- input validation
+- direct approval
+- multi-round feedback
+- the optimization loop and its limit
+- empty-output retries
+- Tavily failures and retries
+- export success and failure paths
+- file naming
+- deadline handling
+- recovery after failed feedback
+- resume after refresh
+- UI error messages
+- the safety guard of the manual script
+
+### Optional: live end-to-end run
+
+```bash
+uv run python scripts/run_workflow_manually.py
+```
+
+This runs the complete workflow (generate → request changes → feedback → approve → export) against the **real** APIs. It writes only to `scripts/manual_run/` and refuses to run if pointed at the app's real database or output folder.
+
+---
+
+## Known limitations
+
+- The exporter handles common Markdown (headings, lists, bold, italic, inline code). Tables, links, horizontal rules and nested lists are exported as plain text.
+- If the first generation fails (for example, the AI service is temporarily overloaded), start the assignment again from the form. The app shows a friendly error but cannot resume that run.
+- Refreshing the page *while* the first draft is being generated loses that run.
+- The evaluator is strict about references, so the automatic loop often uses all of its revision rounds.
+- Drafts are AI-generated starting points. Always review and verify the content and sources before submitting academic work.
