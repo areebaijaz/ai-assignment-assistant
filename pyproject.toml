@@ -1,5 +1,5 @@
 [project]
-name = "ai-assignment-assited-agent"
+name = "ai-assignment-assistant"
 version = "0.1.0"
 description = "AI-powered academic assignment assistant built with Python, LangGraph, Gemini, Tavily, and Streamlit."
 readme = "README.md"

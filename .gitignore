@@ -32,3 +32,15 @@ output/
 
 # Manual live-run sandboxes (scripts/run_workflow_manually.py, Step 6 launchers)
 scripts/manual_run/
+
+# OS and editor files
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
+
+# Logs
+*.log
+
+# Outdated workflow diagram (kept locally, not published)
+AI_Assigment.png

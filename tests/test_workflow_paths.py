@@ -100,7 +100,12 @@ class Scripted:
 
 
 class FakeGen(Scripted):
+    def reset(self, *queue, default=None):
+        super().reset(*queue, default=default)
+        self.messages = []  # every prompt received, for assertions
+
     def invoke(self, messages):
+        self.messages.append(messages)
         return Msg(self.next_output())
 
 
@@ -147,7 +152,12 @@ GOOD_TAVILY = {"results": [{"title": "t", "url": "u", "content": "c"}]}
 class FakeTavily(Scripted):
     # Patched onto the tool class as `invoke`. A callable instance is not a
     # descriptor, so it is called with the payload only (no tool `self`).
+    def reset(self, *queue, default=None):
+        super().reset(*queue, default=default)
+        self.payloads = []  # every search payload received, for assertions
+
     def __call__(self, payload, *args, **kwargs):
+        self.payloads.append(payload)
         return self.next_output()
 
 
@@ -631,6 +641,141 @@ class UiErrorHandlingTests(Base):
         )
         self.assertEqual(at.session_state.stage, "review")
         self.assertEqual(self.state(tid).next, ("human_review_node",))
+
+
+# ---------------------------------------------------------------
+# G. Tavily research query length (provider limit: 1500 characters)
+# ---------------------------------------------------------------
+def long_description(min_chars=5000):
+    words, i = [], 0
+    while len(" ".join(words)) < min_chars:
+        words.append(f"requirement{i}")
+        i += 1
+    return " ".join(words)
+
+
+class ResearchQueryLengthTests(Base):
+    TAVILY_LIMIT = 1500
+
+    def test_23_normal_short_query_is_unchanged(self):
+        self.assertEqual(b.build_research_query("S", "T", "D"), "S T D")
+        q = b.build_research_query(
+            "Artificial Intelligence", "AI Agents", "Write 800 words with a Methodology section."
+        )
+        self.assertEqual(
+            q, "Artificial Intelligence AI Agents Write 800 words with a Methodology section."
+        )
+
+    def test_24_very_long_description_is_shortened_within_limit(self):
+        desc = long_description(5000)
+        q = b.build_research_query("Computer Science", "Graph Neural Networks", desc)
+        self.assertLessEqual(len(q), b.RESEARCH_QUERY_MAX_CHARS)
+        self.assertTrue(q.startswith("Computer Science Graph Neural Networks requirement0 "))
+        kept = q[len("Computer Science Graph Neural Networks "):]
+        self.assertTrue(desc.startswith(kept))  # the start of the description is kept
+        self.assertGreater(len(kept), 900)  # most of the room is used
+
+    def test_25_subject_and_topic_are_preserved_in_full(self):
+        subject = "Environmental Science and Sustainable Development"
+        topic = "Renewable Energy Adoption in Developing Countries: Policy, Finance and Grids"
+        q = b.build_research_query(subject, topic, long_description(8000))
+        self.assertTrue(q.startswith(f"{subject} {topic} "))
+        self.assertLessEqual(len(q), b.RESEARCH_QUERY_MAX_CHARS)
+
+    def test_26_query_length_always_within_safe_limit(self):
+        limit = b.RESEARCH_QUERY_MAX_CHARS
+        self.assertLess(limit, self.TAVILY_LIMIT)
+        cases = {
+            "huge description": ("S", "T", long_description(20000)),
+            "huge subject, no spaces": ("x" * 3000, "T", "D"),
+            "huge topic with words": ("S", long_description(2500), "D"),
+            "newlines and tabs": ("S\t", "\tT\n", ("line one\n\n\tline two  " * 400)),
+            "unicode": ("Ciência", "Économie ünd Gesellschaft", "é " * 3000),
+            "empty description": ("S", "T", ""),
+            "exactly at the limit": ("S", "T", "d" * (limit - 4)),
+            "one over the limit": ("S", "T", "word " * 300),
+        }
+        for name, (subject, topic, desc) in cases.items():
+            with self.subTest(case=name):
+                q = b.build_research_query(subject, topic, desc)
+                self.assertLessEqual(len(q), limit)
+                self.assertLess(len(q), self.TAVILY_LIMIT)
+                self.assertNotIn("\n", q)
+                self.assertNotIn("\t", q)
+                self.assertNotIn("  ", q)
+        self.assertEqual(
+            len(b.build_research_query("S", "T", "d" * (limit - 4))), limit
+        )  # nothing dropped when it fits exactly
+
+    def test_27_description_is_cut_on_a_word_boundary(self):
+        desc = long_description(5000)
+        q = b.build_research_query("S", "T", desc)
+        last_word = q.split(" ")[-1]
+        self.assertIn(last_word, desc.split(" "))  # a whole word, not a fragment
+        self.assertEqual(desc[len(q) - len("S T "):][:1], " ")  # next char was a space
+
+    def test_28_research_node_sends_short_query_and_succeeds(self):
+        desc = long_description(5000)
+        state = {"subject": "Software Engineering", "topic": "Test Automation", "description": desc}
+        result = b.research_node(state)
+        self.assertEqual(FAKE_TAVILY.calls, 1)  # no failed attempts, no retries
+        query = FAKE_TAVILY.payloads[0]["query"]
+        self.assertLessEqual(len(query), b.RESEARCH_QUERY_MAX_CHARS)
+        self.assertTrue(query.startswith("Software Engineering Test Automation "))
+        self.assertIn("[S1] Title: t", result["research_results"])
+        self.assertEqual(result["sources"][0]["url"], "u")
+
+    def test_29_gemini_still_receives_the_full_description(self):
+        desc = long_description(5000)
+        values, tid = b.start_assignment(form(description=desc))
+        self.assertEqual(self.state(tid).next, ("human_review_node",))
+        self.assertEqual(values["description"], desc)  # state keeps it unchanged
+        self.assertLessEqual(len(FAKE_TAVILY.payloads[0]["query"]), b.RESEARCH_QUERY_MAX_CHARS)
+        draft_prompt = FAKE_GEN.messages[0][1].content
+        self.assertIn(desc, draft_prompt)  # full text, not the shortened query
+
+    def test_30_shortening_is_logged_at_info_only_when_it_happens(self):
+        with self.assertLogs("assignment_backend", level="INFO") as logs:
+            q = b.build_research_query("S", "T", long_description(5000))
+        self.assertEqual(len(logs.records), 1)
+        self.assertEqual(logs.records[0].levelname, "INFO")
+        self.assertIn("shortened from", logs.output[0])
+        self.assertIn(f"to {len(q)} characters", logs.output[0])
+        with self.assertNoLogs("assignment_backend", level="INFO"):
+            b.build_research_query("S", "T", "short description")
+
+    def test_31_invalid_max_chars_raises_value_error(self):
+        invalid = [0, -1, -1000, 1.5, 1000.0, "1000", None, True, False, [1000]]
+        for bad in invalid:
+            with self.subTest(max_chars=bad):
+                with self.assertRaises(ValueError) as ctx:
+                    b.build_research_query("S", "T", "D", max_chars=bad)
+                self.assertIn("max_chars must be a positive integer", str(ctx.exception))
+                self.assertIn(repr(bad), str(ctx.exception))
+        # validated even when the query would fit without shortening
+        with self.assertRaises(ValueError):
+            b.build_research_query("", "", "", max_chars=0)
+
+    def test_32_smallest_positive_max_chars_is_accepted(self):
+        self.assertEqual(b.build_research_query("S", "T", "D", max_chars=1), "S")
+        self.assertEqual(b.build_research_query("S", "T", "D", max_chars=5), "S T D")
+        q = b.build_research_query("S", "T", long_description(500), max_chars=1)
+        self.assertLessEqual(len(q), 1)
+
+    def test_33_empty_subject_and_topic_give_no_leading_or_trailing_space(self):
+        desc = long_description(5000)
+        for subject, topic in [("", ""), (None, None), ("  ", "\t\n")]:
+            with self.subTest(subject=subject, topic=topic):
+                # small limit: the whole room goes to the description
+                q = b.build_research_query(subject, topic, "alpha beta gamma", max_chars=10)
+                self.assertEqual(q, "alpha beta")
+                # default limit with a long description
+                q = b.build_research_query(subject, topic, desc)
+                self.assertEqual(q, q.strip())
+                self.assertFalse(q.startswith(" ") or q.endswith(" "))
+                self.assertLessEqual(len(q), b.RESEARCH_QUERY_MAX_CHARS)
+                self.assertTrue(desc.startswith(q))
+                self.assertGreater(len(q), b.RESEARCH_QUERY_MAX_CHARS - 20)  # room used
 
 
 if __name__ == "__main__":

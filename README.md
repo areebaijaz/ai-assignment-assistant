@@ -24,9 +24,10 @@ This project turns assignment writing into a controlled workflow:
 
 - **Assignment form:** topic, subject, deadline (date picker, past dates not allowed), description and requirements, and the maximum number of automatic revision rounds (1–5).
 - **Input validation** in both the UI and the workflow. Invalid input stops the workflow before any API call.
-- **Web research** with Tavily (5 results per search), used as context for writing and evaluation.
+- **Web research** with Tavily (5 results per search), used as context for writing and evaluation. The search query is capped at 1,000 characters (Tavily rejects queries over 1,500); the full description is still used for drafting and evaluation.
 - **Draft generation** with Google Gemini, following the required sections, word count and citation style.
 - **Structured evaluation** on four criteria (topic relevance, follows description, references match sources, methodology covered), with written feedback.
+- **Automated reference check:** search results are numbered as sources `[S1]`, `[S2]`, … and plain Python code (not the AI) checks every reference and citation against them. Problems it can fix go to the optimizer; anything a person must check is flagged for manual verification and is never rewritten automatically.
 - **Automatic optimization loop** that revises failing drafts until they pass or the revision limit is reached.
 - **Human-in-the-loop review:** approve the draft, or request changes in your own words.
 - **Targeted edits:** your feedback changes only the parts you asked about; everything else stays as it was.
@@ -35,7 +36,7 @@ This project turns assignment writing into a controlled workflow:
 - **DOCX and PDF export** with formatting, a "Submission deadline" line, safe and unique file names, and download buttons.
 - **Privacy-minded deadline handling:** the deadline is only added to the exported files. It is never sent to Gemini or Tavily.
 - **Reliability:** retries for failed web searches and empty AI responses, friendly error messages in the UI, and a DOCX download that still works if PDF generation fails.
-- **71 automated tests** that run offline: Gemini and Tavily are mocked, and all data goes to temporary folders.
+- **142 automated tests** that run offline: Gemini and Tavily are mocked, and all data goes to temporary folders.
 
 ---
 
@@ -69,7 +70,7 @@ flowchart TD
     R --> G[generate_draft<br/>Gemini]
     G --> E[evaluate_node<br/>Gemini, structured output]
     E -- "failed and rounds left" --> O[optimize_node<br/>Gemini]
-    E -- "passed, or limit reached" --> H{{human_review_node<br/>interrupt}}
+    E -- "passed, limit reached, or only<br/>manual reference checks left" --> H{{human_review_node<br/>interrupt}}
     O -- automatic round --> E
     O -- human feedback round --> EH[evaluate_after_human_edit]
     EH --> H
@@ -82,9 +83,9 @@ flowchart TD
 | Node | What it does |
 |---|---|
 | `input_validation` | Checks that topic, subject, description and deadline are present and that the revision limit is at least 1. Invalid input goes straight to the end. |
-| `research_node` | Runs one Tavily search built from subject, topic and description. Tavily failures raise `ResearchError` and are retried (up to 3 attempts). |
-| `generate_draft` | Writes the draft with Gemini from the requirements and research findings. It is told not to invent references and to flag missing evidence. |
-| `evaluate_node` | Scores the draft on four criteria with structured output and gives feedback. |
+| `research_node` | Runs one Tavily search built from subject, topic and description, shortened at a word boundary to 1,000 characters if needed. Results are stored as numbered sources (`S1`, `S2`, …). Tavily failures raise `ResearchError` and are retried (up to 3 attempts). |
+| `generate_draft` | Writes the draft with Gemini from the requirements and research findings. It is told not to invent references, to cite sources as `[S#]` with their exact title and URL, and to flag missing evidence. |
+| `evaluate_node` | Scores the draft on four criteria with structured output and gives feedback. The references criterion is decided by the automated reference check. |
 | `optimize_node` | Revises the draft. In automatic rounds it fixes the evaluator's issues. In human rounds it applies only your requested changes. |
 | `evaluate_after_human_edit` | Re-evaluates a human-requested edit, then returns directly to your review. |
 | `human_review_node` / `get_feedback` | LangGraph `interrupt`s that pause the workflow for your decision and your feedback text. |
@@ -122,11 +123,37 @@ The evaluator returns a Pydantic `EvaluationSchema`:
 |---|---|
 | `topic_relevance` | The draft fits the subject, topic and assignment goal |
 | `follows_description` | Every explicit requirement is met (length, format, sections). The real word count is passed to the evaluator. |
-| `references_ok` | Citations correspond to the actual research sources; citation markers alone are not enough |
+| `references_ok` | Decided by the automated reference check (code, not the AI): every reference and citation must correspond to a retrieved source. The AI's own opinion is kept separately for transparency. |
 | `methodology_ok` | A methodology section is present and adequate *when the assignment requires one* |
 | `feedback` | Concrete, per-criterion suggestions |
 
-A draft **passes** only if all four criteria are true. If it fails and automatic rounds remain (`iterations < max_iterations`), `optimize_node` revises it using the evaluator's feedback, and it is evaluated again. When the draft passes or the limit is reached, it goes to human review. Only automatic rounds count toward the limit; your change requests do not.
+A draft **passes** only if all four criteria are true. If it fails and automatic rounds remain (`iterations < max_iterations`), `optimize_node` revises it using the evaluator's feedback, and it is evaluated again. When the draft passes or the limit is reached, it goes to human review. If the only problem is references that need manual verification, the draft also goes straight to human review, because the optimizer cannot supply missing evidence. Only automatic rounds count toward the limit; your change requests do not.
+
+---
+
+## Reference verification
+
+Reference checking is done by plain Python code, so the same draft and sources always give the same result.
+
+- **Numbered sources:** each Tavily result is stored as `S1`, `S2`, … with its title, URL and text snippet. Drafts are asked to cite them as `[S#]` and to list each one in References with its exact page title and URL.
+- **Each References entry gets one verdict:**
+
+| Verdict | Meaning | Result |
+|---|---|---|
+| `MATCHED_RETRIEVED_SOURCE` | Source number, URL and exact title all match one retrieved source | Passes |
+| `INCOMPLETE_REFERENCE` | Identifies a retrieved source but is missing its number, URL or quoted title | Optimizer fixes it |
+| `METADATA_MISMATCH` | The search evidence contradicts it (wrong URL or title, or authors of a work cited inside the source) | Optimizer fixes it |
+| `SECONDARY_MENTION` | A work only mentioned inside a source, listed as if it were retrieved | Optimizer cites it as "as cited in [S#]" instead |
+| `UNVERIFIABLE` | Not found in the retrieved evidence | Optimizer removes or replaces it |
+| `NEEDS_MANUAL_VERIFICATION` | Linked to a source, but the evidence is not enough to confirm it (e.g. a cut-off title or unconfirmed authors) | You check it |
+| `POSSIBLE_MENTION` | Only part of it (some names, the year or the title) appears in a source | You check it |
+
+- **In-text citations** are checked too: unknown `[S#]` numbers, sources cited but not listed, and author-year citations that are not in the sources. A missing References section fails when the assignment asks for references.
+- **Possible citations** such as "(Smith, 2020)" that cannot be confirmed are flagged for manual verification instead of being ignored. Exact regulation and standard names such as "(GDPR, 2018)" are not treated as citations.
+- **Optimizer protection:** the optimizer is told that the automated check is the only authority on references. It keeps matched references unchanged, fixes only the listed problems, and never changes references marked for manual verification.
+- **Older sessions** saved before this check existed keep their previous behaviour.
+
+"Matched" only means a reference corresponds to the search evidence that was available. It is not an independent check of the full bibliography.
 
 ---
 
@@ -160,10 +187,11 @@ ai-assignment-assistant/
 │   ├── assignment_backend.py     # LangGraph workflow + UI wrapper functions
 │   ├── export_assignment.py      # DOCX / PDF export
 │   └── .env.example              # Template for your API keys
-├── tests/                        # 71 offline tests (unittest)
+├── tests/                        # 142 offline tests (unittest)
 │   ├── test_deadline.py
 │   ├── test_feedback_recovery.py
 │   ├── test_manual_script.py
+│   ├── test_reference_verification.py
 │   ├── test_reliability.py
 │   └── test_workflow_paths.py
 ├── scripts/
@@ -245,7 +273,7 @@ Each run makes real calls to the Gemini and Tavily APIs using your keys.
 uv run python -m unittest discover -s tests -v
 ```
 
-**71 tests pass** in the latest verified run. The tests are fully offline:
+**142 tests pass** in the latest verified run. The tests are fully offline:
 
 - Gemini and Tavily are replaced with scripted fakes, and the workflow tests block outbound network connections.
 - Every test uses a temporary SQLite database and output folder, so your real `chatbot.db` and `output/` are never touched.
@@ -258,6 +286,8 @@ They cover:
 - the optimization loop and its limit
 - empty-output retries
 - Tavily failures and retries
+- the Tavily search-query length limit
+- reference verification (verdicts, in-text and possible citations, routing and optimizer instructions)
 - export success and failure paths
 - file naming
 - deadline handling
@@ -281,5 +311,7 @@ This runs the complete workflow (generate → request changes → feedback → a
 - The exporter handles common Markdown (headings, lists, bold, italic, inline code). Tables, links, horizontal rules and nested lists are exported as plain text.
 - If the first generation fails (for example, the AI service is temporarily overloaded), start the assignment again from the form. The app shows a friendly error but cannot resume that run.
 - Refreshing the page *while* the first draft is being generated loses that run.
-- The evaluator is strict about references, so the automatic loop often uses all of its revision rounds.
+- The reference check only sees Tavily's short text snippets, not full articles, so some references can only be marked for manual verification.
+- Organisation, product and place names followed by a year (e.g. "(Visa, 2023)") are flagged as possible citations for you to check.
+- Author-year citations without a year, such as "(Smith, n.d.)", are not checked in the text.
 - Drafts are AI-generated starting points. Always review and verify the content and sources before submitting academic work.
