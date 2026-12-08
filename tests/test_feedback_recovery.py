@@ -122,6 +122,7 @@ def setUpModule():
     # Dummy keys so .env real keys are never loaded (load_dotenv won't override).
     os.environ.setdefault("GOOGLE_API_KEY", "test-dummy")
     os.environ.setdefault("TAVILY_API_KEY", "test-dummy")
+    os.environ["LANGSMITH_TRACING"] = "false"
 
     sys.path.insert(0, str(SRC))
     import assignment_backend

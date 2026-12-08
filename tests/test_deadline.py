@@ -63,6 +63,7 @@ def setUpModule():
     os.environ["ASSIGNMENT_OUTPUT_DIR"] = os.path.join(_tmp.name, "output")
     os.environ.setdefault("GOOGLE_API_KEY", "test-dummy")
     os.environ.setdefault("TAVILY_API_KEY", "test-dummy")
+    os.environ["LANGSMITH_TRACING"] = "false"
 
     sys.path.insert(0, str(SRC))
     import assignment_backend

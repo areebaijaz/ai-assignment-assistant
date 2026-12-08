@@ -130,6 +130,7 @@ class GuardStopsScriptTests(unittest.TestCase):
         env = {k: v for k, v in os.environ.items() if not k.startswith("ASSIGNMENT_")}
         env.update(GOOGLE_API_KEY="test-dummy", TAVILY_API_KEY="test-dummy")
         env.update({k: str(v) for k, v in env_vars.items()})
+        env["LANGSMITH_TRACING"] = "false"
         return subprocess.run(
             [sys.executable, "-B", "-c", WRAPPER, str(SCRIPT)],
             cwd=cwd,

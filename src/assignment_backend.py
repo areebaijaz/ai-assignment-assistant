@@ -164,9 +164,7 @@ def build_research_query(
     """
     # bool is a subclass of int, so reject it explicitly (True would mean 1).
     if isinstance(max_chars, bool) or not isinstance(max_chars, int) or max_chars <= 0:
-        raise ValueError(
-            f"max_chars must be a positive integer, got {max_chars!r}"
-        )
+        raise ValueError(f"max_chars must be a positive integer, got {max_chars!r}")
 
     def norm(value) -> str:
         return " ".join(str(value or "").split())
@@ -194,9 +192,7 @@ def build_research_query(
 
 
 def research_node(state: AssignmentState):
-    query = build_research_query(
-        state["subject"], state["topic"], state["description"]
-    )
+    query = build_research_query(state["subject"], state["topic"], state["description"])
 
     results = search_tool.invoke({"query": query})
 
@@ -312,8 +308,22 @@ _ACCESS_DATE = re.compile(
     re.IGNORECASE,
 )
 _ALLOWED_WORDS = {
-    "pdf", "online", "retrieved", "accessed", "available", "at", "from",
-    "on", "via", "the", "and", "of", "in", "web", "page", "url",
+    "pdf",
+    "online",
+    "retrieved",
+    "accessed",
+    "available",
+    "at",
+    "from",
+    "on",
+    "via",
+    "the",
+    "and",
+    "of",
+    "in",
+    "web",
+    "page",
+    "url",
 }
 
 # Named laws and standards identify themselves and are never an author. Only
@@ -405,7 +415,9 @@ def _norm_url(url) -> str:
 
 def _clean_page_title(title) -> tuple[str, bool]:
     """Remove the fixed [PDF]/| PDF tags; a trailing '...' marks the title as cut off."""
-    text = unicodedata.normalize("NFKC", str(title or "")).translate(_TYPOGRAPHY).strip()
+    text = (
+        unicodedata.normalize("NFKC", str(title or "")).translate(_TYPOGRAPHY).strip()
+    )
     truncated = False
     changed = True
     while changed:
@@ -416,7 +428,7 @@ def _clean_page_title(title) -> tuple[str, bool]:
             continue
         for prefix in _PAGE_TITLE_PREFIXES:
             if low.startswith(prefix):
-                text, changed = text[len(prefix):].lstrip(), True
+                text, changed = text[len(prefix) :].lstrip(), True
         for suffix in _PAGE_TITLE_SUFFIXES:
             if not changed and low.endswith(suffix):
                 text, changed = text[: -len(suffix)].rstrip(), True
@@ -569,19 +581,27 @@ def _classify_entry(entry, sources) -> dict:
     urls = [u for u in (_norm_url(u) for u in _URL_RE.findall(entry)) if u]
     unknown_ids = [i for i in ids if i not in by_id]
     if unknown_ids:
-        return verdict(METADATA_MISMATCH, [f"[{unknown_ids[0]}] does not match any retrieved source"])
+        return verdict(
+            METADATA_MISMATCH,
+            [f"[{unknown_ids[0]}] does not match any retrieved source"],
+        )
     url_ids = list(dict.fromkeys(by_url[u] for u in urls if u in by_url))
     unknown_urls = [u for u in urls if u not in by_url]
     if len(ids) > 1 or len(url_ids) > 1:
-        return verdict(METADATA_MISMATCH, ["one entry points to several retrieved sources"])
+        return verdict(
+            METADATA_MISMATCH, ["one entry points to several retrieved sources"]
+        )
     if ids and url_ids and ids != url_ids:
         return verdict(
-            METADATA_MISMATCH, [f"[{ids[0]}] is given with the URL of {url_ids[0]}"], source=ids[0]
+            METADATA_MISMATCH,
+            [f"[{ids[0]}] is given with the URL of {url_ids[0]}"],
+            source=ids[0],
         )
 
     title, rest = _entry_title(entry)
     surnames, year = _authors_year(rest)
-    norm_title = _norm_text(title) if title else ""
+    clean_title, _ = _clean_page_title(title)  # ✅ result save hua
+    norm_title = _norm_text(clean_title) if clean_title else ""  # ✅
 
     linked = (ids or url_ids or [None])[0]
     if linked is None and norm_title:
@@ -590,14 +610,18 @@ def _classify_entry(entry, sources) -> dict:
             page, truncated = _clean_page_title(s.get("title"))
             norm_page = _norm_text(page)
             if norm_page and (
-                norm_title.startswith(norm_page) if truncated else norm_title == norm_page
+                norm_title.startswith(norm_page)
+                if truncated
+                else norm_title == norm_page
             ):
                 candidates.append(s["id"])
         if len(candidates) == 1:
             linked = candidates[0]
 
     if linked is None:
-        return _classify_unlinked(entry, sources, title, surnames, year, unknown_urls, verdict)
+        return _classify_unlinked(
+            entry, sources, title, surnames, year, unknown_urls, verdict
+        )
 
     source = by_id[linked]
     contradictions, missing, manual = [], [], []
@@ -606,7 +630,8 @@ def _classify_entry(entry, sources) -> dict:
     elif unknown_urls:
         # the source's own URL is present; an extra link (e.g. a DOI) is unconfirmed
         manual.extend(
-            f'additional URL not among the retrieved sources: "{u}"' for u in unknown_urls
+            f'additional URL not among the retrieved sources: "{u}"'
+            for u in unknown_urls
         )
 
     page, truncated = _clean_page_title(source.get("title"))
@@ -614,7 +639,9 @@ def _classify_entry(entry, sources) -> dict:
     if not norm_title:
         missing.append("the page title in quotes")
     elif not norm_page:
-        manual.append(f"{linked} has no title in the search results, so the title cannot be matched")
+        manual.append(
+            f"{linked} has no title in the search results, so the title cannot be matched"
+        )
     elif truncated:
         if norm_title.startswith(norm_page):
             manual.append(
@@ -622,7 +649,9 @@ def _classify_entry(entry, sources) -> dict:
                 "be fully matched; check the original page"
             )
         else:
-            contradictions.append(f"the title does not match the page title of {linked}")
+            contradictions.append(
+                f"the title does not match the page title of {linked}"
+            )
     elif norm_title != norm_page:
         contradictions.append(f"the title does not match the page title of {linked}")
 
@@ -676,7 +705,8 @@ def _classify_unlinked(entry, sources, title, surnames, year, unknown_urls, verd
                 borrowed = s["id"]
                 break
     title_in_evidence = bool(borrowed) or any(
-        norm_title and f" {norm_title} " in f" {_norm_text(s.get('content'))} " for s in sources
+        norm_title and f" {norm_title} " in f" {_norm_text(s.get('content'))} "
+        for s in sources
     )
 
     notes = []
@@ -739,7 +769,9 @@ def _check_in_text(body, sources, referenced_ids):
             narrative = False
             loose_candidate = False
             if not names and re.fullmatch(
-                r"\s*(?:19|20)\d{2}[a-z]?\s*(?:,\s*as cited in\s*\[S\d+\])?\s*", part, re.I
+                r"\s*(?:19|20)\d{2}[a-z]?\s*(?:,\s*as cited in\s*\[S\d+\])?\s*",
+                part,
+                re.I,
             ):
                 before = re.search(
                     rf"({_NAME}(?:\s+(?:&|and)\s+{_NAME}|\s+et\s+al\.?)?)\s*$",
@@ -758,20 +790,28 @@ def _check_in_text(body, sources, referenced_ids):
                     loose_candidate = True  # always manual, even with source evidence
             if not names:
                 continue
-            strong = [s["id"] for s in sources if _mention_in(s, names, year) == "strong"]
-            partial = [s["id"] for s in sources if _mention_in(s, names, year) == "partial"]
+            strong = [
+                s["id"] for s in sources if _mention_in(s, names, year) == "strong"
+            ]
+            partial = [
+                s["id"] for s in sources if _mention_in(s, names, year) == "partial"
+            ]
             as_cited = re.search(r"as cited in\s*\[S(\d+)\]", part, re.I)
             # Not clearly a citation (no author pattern, no "as cited in", not
             # found in the sources). An exact regulation or standard name is
             # ignored; anything else is a possible citation that needs manual
             # checking. It is never a fixable problem, so the optimizer is told
             # not to change it.
-            if loose_candidate or not (as_cited or author_pattern.search(label) or strong):
+            if loose_candidate or not (
+                as_cited or author_pattern.search(label) or strong
+            ):
                 if narrative:
                     regulation = _is_regulation(body[: paren.start()], narrative=True)
                 else:
                     year_at = _YEAR_RE.search(part)
-                    regulation = _is_regulation(part[: year_at.start()] if year_at else part)
+                    regulation = _is_regulation(
+                        part[: year_at.start()] if year_at else part
+                    )
                 if regulation:
                     continue
                 if strong or partial:
@@ -800,7 +840,10 @@ def _check_in_text(body, sources, referenced_ids):
                     f'if it were retrieved directly; write it as "{_cite_form(names, year, strong[0])}".',
                 )
             elif partial:
-                add("manual", f'"{label}": possible mention in {partial[0]} / needs verification.')
+                add(
+                    "manual",
+                    f'"{label}": possible mention in {partial[0]} / needs verification.',
+                )
             else:
                 add(
                     "fix",
@@ -828,7 +871,8 @@ def verify_references(draft, sources, description="") -> dict:
     linked = {
         e["source"]
         for e in entries
-        if e["source"] and e["verdict"] not in (SECONDARY_MENTION, POSSIBLE_MENTION, UNVERIFIABLE)
+        if e["source"]
+        and e["verdict"] not in (SECONDARY_MENTION, POSSIBLE_MENTION, UNVERIFIABLE)
     }
     in_text, has_citations = _check_in_text(body, sources, linked)
     required = references_required(description, has_citations)

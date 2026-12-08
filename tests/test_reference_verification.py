@@ -64,7 +64,9 @@ def _assert_isolated(backend):
     ):
         p = Path(p).resolve()
         if p == PROJECT_ROOT or PROJECT_ROOT in p.parents:
-            raise RuntimeError(f"Test isolation failure: {what} resolves to project path {p}")
+            raise RuntimeError(
+                f"Test isolation failure: {what} resolves to project path {p}"
+            )
 
 
 def setUpModule():
@@ -82,6 +84,7 @@ def setUpModule():
     os.environ["ASSIGNMENT_OUTPUT_DIR"] = os.path.join(_tmp.name, "output")
     os.environ.setdefault("GOOGLE_API_KEY", "test-dummy")
     os.environ.setdefault("TAVILY_API_KEY", "test-dummy")
+    os.environ["LANGSMITH_TRACING"] = "false"
 
     sys.path.insert(0, str(SRC))
     import assignment_backend
@@ -220,7 +223,12 @@ class Base(unittest.TestCase):
 class FormatSourcesTests(Base):
     def test_01_sources_are_numbered_and_formatted(self):
         srcs, text = b.format_sources(
-            {"results": [{"title": "A", "url": "https://a.org", "content": "x"}, {"title": "B"}]}
+            {
+                "results": [
+                    {"title": "A", "url": "https://a.org", "content": "x"},
+                    {"title": "B"},
+                ]
+            }
         )
         self.assertEqual([s["id"] for s in srcs], ["S1", "S2"])
         self.assertEqual(srcs[1]["url"], "")
@@ -228,7 +236,9 @@ class FormatSourcesTests(Base):
         self.assertIn("[S2] Title: B\nURL: (no URL)", text)
 
     def test_02_no_results(self):
-        self.assertEqual(b.format_sources({"results": []}), ([], "No research results available."))
+        self.assertEqual(
+            b.format_sources({"results": []}), ([], "No research results available.")
+        )
 
 
 # ---------------------------------------------------------------
@@ -248,10 +258,12 @@ class TitleTests(Base):
         entry = R4.replace(" IN REAL-TIME", "")
         result = classify(entry)
         self.assertEqual(result["verdict"], b.METADATA_MISMATCH)
-        self.assertIn("does not match the page title of S4", " ".join(result["reasons"]))
+        self.assertIn(
+            "does not match the page title of S4", " ".join(result["reasons"])
+        )
 
     def test_05_longer_title_is_mismatch(self):
-        entry = R1.replace("Fraud Detection\"", "Fraud Detection in Banks\"")
+        entry = R1.replace('Fraud Detection"', 'Fraud Detection in Banks"')
         self.assertEqual(classify(entry)["verdict"], b.METADATA_MISMATCH)
 
     def test_06_truncated_source_title_needs_manual_verification(self):
@@ -269,6 +281,11 @@ class TitleTests(Base):
         self.assertEqual(result["verdict"], b.INCOMPLETE_REFERENCE)
         self.assertIn("missing the page title in quotes", result["reasons"])
 
+    def test_61_exact_copy_with_pdf_tag_matches(self):
+        entry = '[S2] "(PDF) Analyzing Machine-Learning Techniques for Fraud". academia.edu. https://www.academia.edu/111/Analyzing_ML_Fraud'
+        result = classify(entry)
+        self.assertEqual(result["verdict"], b.MATCHED_RETRIEVED_SOURCE)
+
 
 # ---------------------------------------------------------------
 # C. Missing versus contradictory metadata
@@ -277,7 +294,9 @@ class MetadataTests(Base):
     def test_09_unconfirmed_authors_need_manual_verification(self):
         result = classify("Doe, J. (2021). " + R3)
         self.assertEqual(result["verdict"], b.NEEDS_MANUAL_VERIFICATION)
-        self.assertIn("details not shown in the search results", " ".join(result["reasons"]))
+        self.assertIn(
+            "details not shown in the search results", " ".join(result["reasons"])
+        )
 
     def test_10_authors_of_a_cited_work_are_a_mismatch(self):
         result = classify("Bergh, A., & Junger, M. (2018). " + R4)
@@ -293,11 +312,16 @@ class MetadataTests(Base):
         self.assertIn("differs from the publication date", " ".join(result["reasons"]))
 
     def test_12_marker_and_url_of_different_sources(self):
-        entry = R3.replace("https://ijecs.in/index.php/ijecs/article/view/1/2", "https://www.academia.edu/111/Analyzing_ML_Fraud")
+        entry = R3.replace(
+            "https://ijecs.in/index.php/ijecs/article/view/1/2",
+            "https://www.academia.edu/111/Analyzing_ML_Fraud",
+        )
         self.assertEqual(classify(entry)["verdict"], b.METADATA_MISMATCH)
 
     def test_13_exact_title_without_number_and_url_is_incomplete(self):
-        result = classify('"The Impact of Machine Learning on Fraud Detection". slideshare.net.')
+        result = classify(
+            '"The Impact of Machine Learning on Fraud Detection". slideshare.net.'
+        )
         self.assertEqual(result["verdict"], b.INCOMPLETE_REFERENCE)
         self.assertEqual(result["source"], "S1")
         self.assertIn("missing the exact URL of S1", result["reasons"])
@@ -352,17 +376,30 @@ class MentionTests(Base):
         )
         result = classify(entry)
         self.assertEqual(result["verdict"], b.SECONDARY_MENTION)
-        self.assertIn("its title was not found in the retrieved evidence", result["reasons"])
+        self.assertIn(
+            "its title was not found in the retrieved evidence", result["reasons"]
+        )
 
     def test_19_surname_only_is_possible_mention(self):
-        self.assertEqual(classify("Bergh, A. (2020). *Fraud Analytics*.")["verdict"], b.POSSIBLE_MENTION)
+        self.assertEqual(
+            classify("Bergh, A. (2020). *Fraud Analytics*.")["verdict"],
+            b.POSSIBLE_MENTION,
+        )
 
     def test_20_names_too_far_apart_is_possible_mention(self):
         srcs = b.format_sources(
-            {"results": [{"title": "T", "url": "https://t.org", "content": (
-                "Bergh wrote about fraud detection in many banks across several "
-                "countries over a long decade, and Junger 2018 extended it."
-            )}]}
+            {
+                "results": [
+                    {
+                        "title": "T",
+                        "url": "https://t.org",
+                        "content": (
+                            "Bergh wrote about fraud detection in many banks across several "
+                            "countries over a long decade, and Junger 2018 extended it."
+                        ),
+                    }
+                ]
+            }
         )[0]
         result = classify("Bergh, A., & Junger, M. (2018). *Something*.", srcs)
         self.assertEqual(result["verdict"], b.POSSIBLE_MENTION)
@@ -370,7 +407,9 @@ class MentionTests(Base):
     def test_21_no_evidence_is_unverifiable_not_fabricated(self):
         result = classify(SMITH)
         self.assertEqual(result["verdict"], b.UNVERIFIABLE)
-        self.assertIn("not found in the retrieved Tavily evidence", result["reasons"][0])
+        self.assertIn(
+            "not found in the retrieved Tavily evidence", result["reasons"][0]
+        )
         self.assertNotIn("fabricat", " ".join(result["reasons"]).lower())
 
 
@@ -379,21 +418,33 @@ class MentionTests(Base):
 # ---------------------------------------------------------------
 class ReportTests(Base):
     def report(self, draft, description=DESC_REFS, srcs="default"):
-        return b.verify_references(draft, sources() if srcs == "default" else srcs, description)
+        return b.verify_references(
+            draft, sources() if srcs == "default" else srcs, description
+        )
 
     def test_22_as_cited_in_rules(self):
         refs = [R1, R3, R4]
-        ok = BODY + " Supervised models are common (Bergh & Junger, 2018, as cited in [S4])."
+        ok = (
+            BODY
+            + " Supervised models are common (Bergh & Junger, 2018, as cited in [S4])."
+        )
         self.assertEqual(self.report(draft_with(refs, ok))["status"], "matched")
 
         direct = BODY + " Supervised models are common (Bergh & Junger, 2018) [S4]."
         rep = self.report(draft_with(refs, direct))
         self.assertEqual(rep["status"], "failed")
-        self.assertIn("presented as if it were retrieved directly", rep["problems"][0]["message"])
+        self.assertIn(
+            "presented as if it were retrieved directly", rep["problems"][0]["message"]
+        )
 
-        wrong = BODY + " Supervised models are common (Bergh & Junger, 2018, as cited in [S1])."
+        wrong = (
+            BODY
+            + " Supervised models are common (Bergh & Junger, 2018, as cited in [S1])."
+        )
         rep = self.report(draft_with(refs, wrong))
-        self.assertIn("is not found in S1", " ".join(p["message"] for p in rep["problems"]))
+        self.assertIn(
+            "is not found in S1", " ".join(p["message"] for p in rep["problems"])
+        )
 
     def test_23_unknown_marker_and_uncited_entry(self):
         rep = self.report(draft_with([R1], BODY + " More [S9]."))
@@ -409,13 +460,21 @@ class ReportTests(Base):
     def test_25_empty_references_section(self):
         rep = self.report("# Fraud\n\nText.\n\n## References\n\n## Appendix\nA.")
         self.assertEqual(rep["status"], "failed")
-        self.assertEqual(rep["problems"][0]["message"], "The References section is empty.")
+        self.assertEqual(
+            rep["problems"][0]["message"], "The References section is empty."
+        )
 
     def test_26_not_required_and_no_citations_is_not_applicable(self):
-        self.assertEqual(self.report("# T\n\nPlain text.", description="Write 500 words.")["status"], "not_applicable")
+        self.assertEqual(
+            self.report("# T\n\nPlain text.", description="Write 500 words.")["status"],
+            "not_applicable",
+        )
 
     def test_27_saved_session_without_sources_is_skipped(self):
-        self.assertEqual(b.verify_references(draft_with([SMITH]), None, DESC_REFS)["status"], "skipped_legacy")
+        self.assertEqual(
+            b.verify_references(draft_with([SMITH]), None, DESC_REFS)["status"],
+            "skipped_legacy",
+        )
 
     def test_28_status_manual_only_versus_mixed(self):
         rep = self.report(draft_with([R1, R3, R5_TRUNCATED]))
@@ -434,7 +493,14 @@ class ReportTests(Base):
 
     def test_30_no_verified_or_fabricated_wording(self):
         bad = draft_with(
-            [R1, SMITH, R5_TRUNCATED, "Bergh, A. (2020). *X*.", "[S9] x", "Hendri, P., & Sari, D. (2023). *Y*."],
+            [
+                R1,
+                SMITH,
+                R5_TRUNCATED,
+                "Bergh, A. (2020). *X*.",
+                "[S9] x",
+                "Hendri, P., & Sari, D. (2023). *Y*.",
+            ],
             BODY + " (Brown, 2019) [S7].",
         )
         rep = self.report(bad)
@@ -465,11 +531,15 @@ class EvaluateNodeTests(Base):
             return b.evaluate_node(state)["evaluation"], fake
 
     def test_31_code_overrides_llm_true(self):
-        ev, _ = self.evaluate(self.state(draft_with([R1, R3, SMITH])), references_ok=True)
+        ev, _ = self.evaluate(
+            self.state(draft_with([R1, R3, SMITH])), references_ok=True
+        )
         self.assertFalse(ev["references_ok"])
         self.assertTrue(ev["references_llm_ok"])
         self.assertFalse(ev["passed"])
-        self.assertIn("Automated reference check (authoritative for references):", ev["feedback"])
+        self.assertIn(
+            "Automated reference check (authoritative for references):", ev["feedback"]
+        )
         self.assertIn("Smith, J. (2021)", ev["feedback"])
 
     def test_32_code_overrides_llm_false_and_keeps_its_comment_separate(self):
@@ -484,12 +554,18 @@ class EvaluateNodeTests(Base):
         self.assertTrue(ev["passed"])
         self.assertEqual(ev["references_llm_feedback"], "The references look invented.")
         self.assertNotIn("look invented", ev["feedback"])
-        self.assertTrue(ev["feedback"].startswith("General evaluator feedback:\nWell structured."))
         self.assertTrue(
-            ev["feedback"].endswith("All 2 references match the retrieved Tavily sources (S1, S3).")
+            ev["feedback"].startswith("General evaluator feedback:\nWell structured.")
+        )
+        self.assertTrue(
+            ev["feedback"].endswith(
+                "All 2 references match the retrieved Tavily sources (S1, S3)."
+            )
         )
         self.assertIn(b.EVALUATOR_REFERENCE_RULES, fake.messages[0][0].content)
-        self.assertIn("words):**", fake.messages[0][1].content)  # human message layout unchanged
+        self.assertIn(
+            "words):**", fake.messages[0][1].content
+        )  # human message layout unchanged
 
     def test_33_saved_session_without_sources_keeps_llm_result(self):
         ev, fake = self.evaluate(
@@ -501,12 +577,18 @@ class EvaluateNodeTests(Base):
         self.assertTrue(ev["references_ok"])
         self.assertNotIn("references_llm_ok", ev)
         self.assertEqual(ev["reference_check"]["status"], "skipped_legacy")
-        self.assertTrue(ev["feedback"].startswith("Fine.\n\nRefs look fine.\n\nNote: references were not machine-checked"))
+        self.assertTrue(
+            ev["feedback"].startswith(
+                "Fine.\n\nRefs look fine.\n\nNote: references were not machine-checked"
+            )
+        )
         self.assertNotIn(b.EVALUATOR_REFERENCE_RULES, fake.messages[0][0].content)
 
     def test_34_not_applicable_keeps_existing_feedback(self):
         ev, _ = self.evaluate(
-            self.state("Plain text.", description="Write 500 words."), references_ok=False, feedback="ok"
+            self.state("Plain text.", description="Write 500 words."),
+            references_ok=False,
+            feedback="ok",
         )
         self.assertEqual(ev["reference_check"]["status"], "not_applicable")
         self.assertFalse(ev["references_ok"])
@@ -514,8 +596,11 @@ class EvaluateNodeTests(Base):
 
     def test_35_schema_default_keeps_existing_fakes_working(self):
         result = b.EvaluationSchema(
-            topic_relevance=True, follows_description=True, references_ok=True,
-            methodology_ok=True, feedback="x",
+            topic_relevance=True,
+            follows_description=True,
+            references_ok=True,
+            methodology_ok=True,
+            feedback="x",
         )
         self.assertEqual(result.references_feedback, "")
 
@@ -526,8 +611,13 @@ class EvaluateNodeTests(Base):
 class PromptTests(Base):
     def base_state(self, **extra):
         state = {
-            "subject": "S", "topic": "T", "description": "D", "research_results": "R",
-            "draft": "OLD DRAFT", "human_feedback": "", "iterations": 0,
+            "subject": "S",
+            "topic": "T",
+            "description": "D",
+            "research_results": "R",
+            "draft": "OLD DRAFT",
+            "human_feedback": "",
+            "iterations": 0,
             "evaluation": {"feedback": "needs work"},
         }
         state.update(extra)
@@ -547,14 +637,23 @@ class PromptTests(Base):
             self.assertEqual(b.CITATION_RULES in fake.messages[0][0].content, expected)
 
     def test_37_saved_session_optimizer_prompt_unchanged(self):
-        system, human = self.optimize(self.base_state())  # no sources, no reference_check
+        system, human = self.optimize(
+            self.base_state()
+        )  # no sources, no reference_check
         self.assertEqual(system, b.AUTO_MODE_PROMPT)
         self.assertNotIn("Reference instruction", human)
-        self.assertIn("Current Draft:\nOLD DRAFT\n\nEvaluator Feedback:\nneeds work\n\nReturn", human)
+        self.assertIn(
+            "Current Draft:\nOLD DRAFT\n\nEvaluator Feedback:\nneeds work\n\nReturn",
+            human,
+        )
 
     def test_38_not_applicable_gets_citation_rules_but_no_authority_rules(self):
         state = self.base_state(
-            sources=sources(), evaluation={"feedback": "x", "reference_check": {"status": "not_applicable"}}
+            sources=sources(),
+            evaluation={
+                "feedback": "x",
+                "reference_check": {"status": "not_applicable"},
+            },
         )
         system, human = self.optimize(state)
         self.assertEqual(system, b.AUTO_MODE_PROMPT + b.CITATION_RULES)
@@ -563,7 +662,8 @@ class PromptTests(Base):
     def test_39_human_edit_mode_gets_no_reference_instruction(self):
         rep = b.verify_references(draft_with([R1, R3]), sources(), DESC_REFS)
         state = self.base_state(
-            sources=sources(), human_feedback="Expand the methodology.",
+            sources=sources(),
+            human_feedback="Expand the methodology.",
             evaluation={"feedback": "x", "reference_check": rep},
         )
         system, human = self.optimize(state)
@@ -571,14 +671,21 @@ class PromptTests(Base):
         self.assertNotIn("Reference instruction", human)
 
     def test_40_failed_instruction_lists_only_code_problems(self):
-        rep = b.verify_references(draft_with([R1, R3, SMITH, R5_TRUNCATED]), sources(), DESC_REFS)
+        rep = b.verify_references(
+            draft_with([R1, R3, SMITH, R5_TRUNCATED]), sources(), DESC_REFS
+        )
         state = self.base_state(
             sources=sources(),
-            evaluation={"feedback": "General: references look invented.", "reference_check": rep},
+            evaluation={
+                "feedback": "General: references look invented.",
+                "reference_check": rep,
+            },
         )
         system, human = self.optimize(state)
         self.assertIn(b.REFERENCE_AUTHORITY_RULES, system)
-        block = human.split("Reference instruction: FIX ONLY", 1)[1].split("\n\nReturn", 1)[0]
+        block = human.split("Reference instruction: FIX ONLY", 1)[1].split(
+            "\n\nReturn", 1
+        )[0]
         fix = [p["message"] for p in rep["problems"] if p["kind"] == "fix"]
         manual = [p["message"] for p in rep["problems"] if p["kind"] == "manual"]
         listed = [line[2:] for line in block.splitlines() if line.startswith("- ")]
@@ -591,20 +698,36 @@ class PromptTests(Base):
 # ---------------------------------------------------------------
 class RoutingTests(Base):
     def route(self, **evaluation):
-        values = dict(topic_relevance=True, follows_description=True, methodology_ok=True,
-                      references_ok=True, passed=False)
+        values = dict(
+            topic_relevance=True,
+            follows_description=True,
+            methodology_ok=True,
+            references_ok=True,
+            passed=False,
+        )
         values.update(evaluation)
-        return b.route_after_evaluation({"evaluation": values, "iterations": 0, "max_iterations": 2})
+        return b.route_after_evaluation(
+            {"evaluation": values, "iterations": 0, "max_iterations": 2}
+        )
 
     def test_41_route_after_evaluation(self):
         manual = {"status": "needs_manual_verification"}
-        self.assertEqual(self.route(references_ok=False, reference_check=manual), "human_review")
         self.assertEqual(
-            self.route(references_ok=False, follows_description=False, reference_check=manual),
+            self.route(references_ok=False, reference_check=manual), "human_review"
+        )
+        self.assertEqual(
+            self.route(
+                references_ok=False, follows_description=False, reference_check=manual
+            ),
             "optimize_node",
         )
-        self.assertEqual(self.route(references_ok=False, reference_check={"status": "failed"}), "optimize_node")
-        self.assertEqual(self.route(references_ok=False), "optimize_node")  # saved session
+        self.assertEqual(
+            self.route(references_ok=False, reference_check={"status": "failed"}),
+            "optimize_node",
+        )
+        self.assertEqual(
+            self.route(references_ok=False), "optimize_node"
+        )  # saved session
         self.assertEqual(self.route(follows_description=False), "optimize_node")
 
     def run_workflow(self, draft, **llm):
@@ -613,21 +736,32 @@ class RoutingTests(Base):
         saver = SqliteSaver(_saver_conn)
         saver.setup()
         opt = FakeModel(draft)
-        with patch.object(b, "graph", b.builder.compile(checkpointer=saver)), \
-             patch.object(b, "generate_draft_model", FakeModel(draft)), \
-             patch.object(b, "optimizer_model", opt), \
-             patch.object(b, "evaluator_llm", FakeEval(**llm)), \
-             patch.object(type(b.search_tool), "invoke", lambda self, payload, *a, **k: TAVILY_RAW):
+        with (
+            patch.object(b, "graph", b.builder.compile(checkpointer=saver)),
+            patch.object(b, "generate_draft_model", FakeModel(draft)),
+            patch.object(b, "optimizer_model", opt),
+            patch.object(b, "evaluator_llm", FakeEval(**llm)),
+            patch.object(
+                type(b.search_tool), "invoke", lambda self, payload, *a, **k: TAVILY_RAW
+            ),
+        ):
             values, tid = b.start_assignment(
-                {"topic": "T", "subject": "S", "deadline": "2026-12-01",
-                 "description": DESC_REFS, "max_iterations": 1}
+                {
+                    "topic": "T",
+                    "subject": "S",
+                    "deadline": "2026-12-01",
+                    "description": DESC_REFS,
+                    "max_iterations": 1,
+                }
             )
             snapshot = b.graph.get_state({"configurable": {"thread_id": tid}})
         return values, snapshot, opt
 
     def test_42_sources_are_stored_in_state(self):
         values, _, _ = self.run_workflow(draft_with([R1, R3]))
-        self.assertEqual([s["id"] for s in values["sources"]], ["S1", "S2", "S3", "S4", "S5"])
+        self.assertEqual(
+            [s["id"] for s in values["sources"]], ["S1", "S2", "S3", "S4", "S5"]
+        )
         self.assertTrue(values["research_results"].startswith("[S1] Title: "))
 
     def test_43_manual_only_goes_straight_to_human_review(self):
@@ -636,14 +770,19 @@ class RoutingTests(Base):
         self.assertEqual(snapshot.next, ("human_review_node",))
         self.assertFalse(values["evaluation"]["references_ok"])
         self.assertFalse(values["evaluation"]["passed"])
-        self.assertIn("Needs your manual verification", values["evaluation"]["feedback"])
+        self.assertIn(
+            "Needs your manual verification", values["evaluation"]["feedback"]
+        )
 
     def test_44_manual_plus_other_failure_keeps_optimizer_flow(self):
         _, snapshot, opt = self.run_workflow(
             draft_with([R1, R3, R5_TRUNCATED]), follows_description=False
         )
         self.assertEqual(len(opt.messages), 1)
-        self.assertIn("Reference instruction: DO NOT CHANGE these references", opt.messages[0][1].content)
+        self.assertIn(
+            "Reference instruction: DO NOT CHANGE these references",
+            opt.messages[0][1].content,
+        )
         self.assertEqual(snapshot.next, ("human_review_node",))
 
     def test_45_fixable_problem_goes_to_optimizer_with_fix_only(self):
@@ -667,10 +806,14 @@ class RoutingTests(Base):
         feedback = ev["feedback"]
         general = feedback.index("General evaluator feedback:")
         said = feedback.index(complaint)
-        automated = feedback.index("Automated reference check (authoritative for references):")
+        automated = feedback.index(
+            "Automated reference check (authoritative for references):"
+        )
         self.assertLess(general, said)
         self.assertLess(said, automated)
-        self.assertIn("All 2 references match the retrieved Tavily sources", feedback[automated:])
+        self.assertIn(
+            "All 2 references match the retrieved Tavily sources", feedback[automated:]
+        )
 
         self.assertEqual(len(opt.messages), 1)
         system, human = opt.messages[0][0].content, opt.messages[0][1].content
@@ -709,7 +852,9 @@ class ReviewFixTests(Base):
     def test_49_regulation_name_with_year_is_not_a_citation(self):
         # Visa / Mastercard moved to test 57: they now need manual verification
         text = " The rules changed (GDPR, 2018)."
-        rep = b.verify_references(draft_with([R1, R3], BODY + text), sources(), DESC_REFS)
+        rep = b.verify_references(
+            draft_with([R1, R3], BODY + text), sources(), DESC_REFS
+        )
         self.assertEqual(rep["status"], "matched")
         self.assertEqual(rep["problems"], [])
 
@@ -728,12 +873,18 @@ class ReviewFixTests(Base):
         for citation, expected in cases.items():
             with self.subTest(citation=citation):
                 body = BODY + f" One study agrees {citation}."
-                rep = b.verify_references(draft_with([R1, R3], body), sources(), DESC_REFS)
+                rep = b.verify_references(
+                    draft_with([R1, R3], body), sources(), DESC_REFS
+                )
                 self.assertEqual(rep["status"], "failed")
                 self.assertIn(expected, " ".join(p["message"] for p in rep["problems"]))
 
         # a genuine citation alone still makes references required
-        rep = b.verify_references("# T\n\nOne study agrees (Smith & Lee, 2020).", sources(), "Write 500 words.")
+        rep = b.verify_references(
+            "# T\n\nOne study agrees (Smith & Lee, 2020).",
+            sources(),
+            "Write 500 words.",
+        )
         self.assertEqual(rep["status"], "failed")
         self.assertIn("no References section", rep["problems"][0]["message"])
 
@@ -746,7 +897,12 @@ class ReviewFixTests(Base):
         )
 
     def test_52_wrong_url_is_still_a_mismatch(self):
-        result = classify(R3.replace("https://ijecs.in/index.php/ijecs/article/view/1/2", "https://example.org/other"))
+        result = classify(
+            R3.replace(
+                "https://ijecs.in/index.php/ijecs/article/view/1/2",
+                "https://example.org/other",
+            )
+        )
         self.assertEqual(result["verdict"], b.METADATA_MISMATCH)
         self.assertIn("the URL is not the URL of S3", result["reasons"])
 
@@ -771,17 +927,27 @@ class PossibleCitationTests(Base):
         self.assertNotIn("fabricat", rep["problems"][0]["message"].lower())
 
     def test_53_single_author_bracket_citations_need_manual_check(self):
-        for text in ("One study agrees (Smith, 2020).", "One study agrees (Johnson, 2021, p. 4)."):
+        for text in (
+            "One study agrees (Smith, 2020).",
+            "One study agrees (Johnson, 2021, p. 4).",
+        ):
             with self.subTest(text=text):
                 self.assert_manual_note(text)
 
     def test_54_narrative_citations_with_and_without_reporting_verb(self):
-        for text in ("Smith (2020) built a model.", "Klarna (2022) launched a fraud system."):
+        for text in (
+            "Smith (2020) built a model.",
+            "Klarna (2022) launched a fraud system.",
+        ):
             with self.subTest(text=text):
                 self.assert_manual_note(text)
 
     def test_55_lone_possible_citation_is_not_not_applicable(self):
-        rep = self.check("", draft="# T\n\nOne study agrees (Smith, 2020).", description="Write 500 words.")
+        rep = self.check(
+            "",
+            draft="# T\n\nOne study agrees (Smith, 2020).",
+            description="Write 500 words.",
+        )
         self.assertEqual(rep["status"], "needs_manual_verification")
         self.assertEqual([p["kind"] for p in rep["problems"]], ["manual"])
 
@@ -797,7 +963,9 @@ class PossibleCitationTests(Base):
                 rep = self.check(text)
                 self.assertEqual(rep["status"], "matched")
                 self.assertEqual(rep["problems"], [])
-        rep = self.check("", draft="# T\n\n" + " ".join(texts), description="Write 500 words.")
+        rep = self.check(
+            "", draft="# T\n\n" + " ".join(texts), description="Write 500 words."
+        )
         self.assertEqual(rep["status"], "not_applicable")
 
     def test_57_organisations_and_places_need_manual_check(self):
@@ -832,26 +1000,38 @@ class PossibleCitationTests(Base):
         _, _, opt = RoutingTests.run_workflow(self, draft, follows_description=False)
         self.assertEqual(len(opt.messages), 1)
         human = opt.messages[0][1].content
-        block = human.split("Reference instruction: DO NOT CHANGE these references", 1)[1]
+        block = human.split("Reference instruction: DO NOT CHANGE these references", 1)[
+            1
+        ]
         self.assertIn("(Smith, 2020)", block)
         self.assertNotIn("FIX ONLY", human)
 
     def test_60_loose_bracket_stays_manual_even_with_source_evidence(self):
         srcs = b.format_sources(
-            {"results": [{
-                "title": "Card Fraud Trends",
-                "url": "https://fed.example.org/fraud",
-                "content": "The Federal Reserve noted in 2021 that card fraud rose sharply.",
-            }]}
+            {
+                "results": [
+                    {
+                        "title": "Card Fraud Trends",
+                        "url": "https://fed.example.org/fraud",
+                        "content": "The Federal Reserve noted in 2021 that card fraud rose sharply.",
+                    }
+                ]
+            }
         )[0]
-        entry = '[S1] "Card Fraud Trends". fed.example.org. https://fed.example.org/fraud'
-        draft = draft_with([entry], "Card fraud rose [S1]. Losses grew (Federal Reserve report, 2021).")
+        entry = (
+            '[S1] "Card Fraud Trends". fed.example.org. https://fed.example.org/fraud'
+        )
+        draft = draft_with(
+            [entry], "Card fraud rose [S1]. Losses grew (Federal Reserve report, 2021)."
+        )
         rep = b.verify_references(draft, srcs, DESC_REFS)
 
         self.assertEqual(rep["status"], "needs_manual_verification")
         self.assertEqual(len(rep["problems"]), 1)
         self.assertEqual(rep["problems"][0]["kind"], "manual")
-        self.assertIn("possible mention in S1 / needs verification", rep["problems"][0]["message"])
+        self.assertIn(
+            "possible mention in S1 / needs verification", rep["problems"][0]["message"]
+        )
         instruction = b._reference_instruction(rep)
         self.assertIn("DO NOT CHANGE these references", instruction)
         self.assertNotIn("FIX ONLY", instruction)
