@@ -240,6 +240,23 @@ class FormatSourcesTests(Base):
             b.format_sources({"results": []}), ([], "No research results available.")
         )
 
+    def test_62_url_as_title_becomes_no_title(self):
+        srcs, text = b.format_sources(
+            {
+                "results": [
+                    {
+                        "title": "https://x.org/a.pdf",
+                        "url": "https://x.org/a.pdf",
+                        "content": "c",
+                    }
+                ]
+            }
+        )
+        self.assertEqual(srcs[0]["title"], "")
+        self.assertIn(
+            "[S1] Title: (no title)\nURL: https://x.org/a.pdf\nContent: c", text
+        )
+
 
 # ---------------------------------------------------------------
 # B. Exact normalised title matching

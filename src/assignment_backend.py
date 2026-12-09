@@ -379,6 +379,10 @@ def format_sources(results) -> tuple[list[dict], str]:
             "url": str(item.get("url") or "").strip(),
             "content": str(item.get("content") or "").strip(),
         }
+        # Tavily sometimes gives the URL as the title; treat that as "no title"
+        # so Gemini sees "(no title)" and the checker asks for manual verification.
+        if source["title"] == source["url"]:
+            source["title"] = ""
         if item.get("published_date"):
             source["published_date"] = str(item["published_date"]).strip()
         sources.append(source)
