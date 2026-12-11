@@ -400,6 +400,27 @@ def format_sources(results) -> tuple[list[dict], str]:
     return sources, "\n\n".join(blocks) or "No research results available."
 
 
+def build_references(body, sources):
+    """Build the References section in code from the [S#] markers in the body.
+
+    Titles and URLs are copied from the Tavily sources, never written by the LLM.
+    A source without a title is listed by its website and URL only.
+    """
+    by_id = {s["id"]: s for s in sources}
+    cited_ids = list(dict.fromkeys(f"S{n}" for n in _MARKER_RE.findall(body)))
+    lines = []
+    for sid in cited_ids:
+        source = by_id.get(sid)
+        if source is None:
+            continue
+        domain = urlsplit(_norm_url(source["url"])).netloc
+        if source["title"]:
+            lines.append(f'[{sid}] "{source["title"]}". {domain}. {source["url"]}')
+        else:
+            lines.append(f"[{sid}] {domain}. {source['url']}")
+    return "## References\n" + "\n".join(lines)
+
+
 def _norm_text(text) -> str:
     text = unicodedata.normalize("NFKC", str(text or "")).translate(_TYPOGRAPHY).lower()
     return " ".join(re.sub(r"[\W_]+", " ", text).split())

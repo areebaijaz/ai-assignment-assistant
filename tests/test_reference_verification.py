@@ -257,6 +257,29 @@ class FormatSourcesTests(Base):
             "[S1] Title: (no title)\nURL: https://x.org/a.pdf\nContent: c", text
         )
 
+    def test_63_build_references_from_markers(self):
+        srcs = [
+            {
+                "id": "S1",
+                "title": "Digital twins in smart cities",
+                "url": "https://www.doi.org/10.1007/abc",
+                "content": "",
+            },
+            {
+                "id": "S3",
+                "title": "",
+                "url": "https://ijrpr.com/uploads/IJRPR38018.pdf",
+                "content": "",
+            },
+        ]
+        body = "Digital twins help cities [S1]. Traffic is managed [S3]. Again [S1]. Unknown [S9]."
+        self.assertEqual(
+            b.build_references(body, srcs),
+            "## References\n"
+            '[S1] "Digital twins in smart cities". doi.org. https://www.doi.org/10.1007/abc\n'
+            "[S3] ijrpr.com. https://ijrpr.com/uploads/IJRPR38018.pdf",
+        )
+
 
 # ---------------------------------------------------------------
 # B. Exact normalised title matching
