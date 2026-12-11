@@ -400,6 +400,18 @@ def format_sources(results) -> tuple[list[dict], str]:
     return sources, "\n\n".join(blocks) or "No research results available."
 
 
+# A citation bracket with one or more sources: [S1], [S1, S5] or [S1; S5]
+_CITE_GROUP_RE = re.compile(r"\[(S\d+(?:\s*[,;]\s*S\d+)*)\]")
+
+
+def _cited_ids(text):
+    """Source ids in order of first use, also inside groups like [S1, S5]."""
+    ids = []
+    for group in _CITE_GROUP_RE.findall(str(text or "")):
+        ids.extend(re.findall(r"S\d+", group))
+    return list(dict.fromkeys(ids))
+
+
 def build_references(body, sources):
     """Build the References section in code from the [S#] markers in the body.
 
@@ -407,7 +419,7 @@ def build_references(body, sources):
     A source without a title is listed by its website and URL only.
     """
     by_id = {s["id"]: s for s in sources}
-    cited_ids = list(dict.fromkeys(f"S{n}" for n in _MARKER_RE.findall(body)))
+    cited_ids = _cited_ids(body)
     lines = []
     for sid in cited_ids:
         source = by_id.get(sid)

@@ -280,6 +280,16 @@ class FormatSourcesTests(Base):
             "[S3] ijrpr.com. https://ijrpr.com/uploads/IJRPR38018.pdf",
         )
 
+    def test_64_build_references_reads_grouped_citations(self):
+        srcs = [
+            {"id": "S1", "title": "A", "url": "https://a.org/x", "content": ""},
+            {"id": "S5", "title": "B", "url": "https://b.org/y", "content": ""},
+        ]
+        body = "Sensors capture live data [S1, S5]."
+        refs = b.build_references(body, srcs)
+        self.assertIn("[S1]", refs)
+        self.assertIn("[S5]", refs)
+
 
 # ---------------------------------------------------------------
 # B. Exact normalised title matching
