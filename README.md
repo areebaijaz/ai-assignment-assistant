@@ -1,5 +1,7 @@
 # AI Assignment Assistant
 
+**Live demo:** https://areeba-assignment-assistant.streamlit.app
+
 An AI-powered academic assignment assistant built with **Python, LangGraph, Gemini, Tavily and Streamlit**.
 
 You describe an assignment. The agent researches the topic on the web, writes a structured draft, evaluates it against your requirements, improves it automatically, and then **waits for your approval**. You can approve it or request specific changes. Once approved, the assignment is exported as a **Word document and a PDF**.
