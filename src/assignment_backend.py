@@ -232,16 +232,12 @@ CHECKED_STATUSES = ("matched", "failed", "needs_manual_verification")
 CITATION_RULES = """
 Citation rules (the research findings are numbered sources [S1], [S2], ...):
 - Cite a retrieved source in the text with its number, for example [S1].
-- In the References section, list each cited retrieved source on its own line
-  in exactly this format:
-  [S#] "<page title exactly as given in the source list>". <website domain>. <exact URL>
-- Copy the title and URL exactly. Do not add authors, years, journals,
-  volumes or DOIs that the source list does not show.
-- A source's title is the title of the retrieved web page. Do not present it
-  as the title of a paper by other authors.
+  For several sources write [S1][S3] or [S1, S3].
+- Do NOT write a References section. It is added automatically from the
+  numbers you cite, with the exact titles and URLs.
 - A work that is only mentioned inside a source (for example "(Smith & Lee,
   2020)" in its text) may be cited only in the text, as "(Smith & Lee, 2020,
-  as cited in [S#])". Never list such a work in the References section.
+  as cited in [S#])".
 - If a claim cannot be supported by the sources, write
   "[further research needed]" instead of a citation.
 """
@@ -430,7 +426,18 @@ def build_references(body, sources):
             lines.append(f'[{sid}] "{source["title"]}". {domain}. {source["url"]}')
         else:
             lines.append(f"[{sid}] {domain}. {source['url']}")
-    return "## References\n" + "\n".join(lines)
+    return "## References\n" + "\n".join(f"- {line}" for line in lines)
+
+
+def attach_references(draft, sources):
+    """Swap any References section the model wrote for one built in code."""
+    if not sources:
+        return draft
+    body, _ = _split_reference_section(draft)
+    body = body.rstrip()
+    if not _cited_ids(body):
+        return body
+    return body + "\n\n" + build_references(body, sources)
 
 
 def _norm_text(text) -> str:
@@ -1120,7 +1127,7 @@ def generate_draft(state: AssignmentState):
     if not draft.strip():
         raise EmptyModelOutputError("Draft generator returned an empty draft.")
 
-    return {"draft": draft}
+    return {"draft": attach_references(draft, state.get("sources"))}
 
 
 def evaluate_node(state: AssignmentState):
@@ -1342,7 +1349,7 @@ Return the complete revised draft now.
     if not draft.strip():
         raise EmptyModelOutputError("Optimizer returned an empty draft.")
 
-    result = {"draft": draft}
+    result = {"draft": attach_references(draft, state.get("sources"))}
     if not human_feedback:  # sirf auto loop ginta hai
         result["iterations"] = state.get("iterations", 0) + 1
     return result

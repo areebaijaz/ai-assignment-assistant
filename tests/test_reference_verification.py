@@ -276,8 +276,8 @@ class FormatSourcesTests(Base):
         self.assertEqual(
             b.build_references(body, srcs),
             "## References\n"
-            '[S1] "Digital twins in smart cities". doi.org. https://www.doi.org/10.1007/abc\n'
-            "[S3] ijrpr.com. https://ijrpr.com/uploads/IJRPR38018.pdf",
+            '- [S1] "Digital twins in smart cities". doi.org. https://www.doi.org/10.1007/abc\n'
+            "- [S3] ijrpr.com. https://ijrpr.com/uploads/IJRPR38018.pdf",
         )
 
     def test_64_build_references_reads_grouped_citations(self):
@@ -814,19 +814,25 @@ class RoutingTests(Base):
         )
         self.assertTrue(values["research_results"].startswith("[S1] Title: "))
 
-    def test_43_manual_only_goes_straight_to_human_review(self):
-        values, snapshot, opt = self.run_workflow(draft_with([R1, R3, R5_TRUNCATED]))
+    def test_43_model_written_references_are_replaced(self):
+        # The model listed S5 and a made-up Smith entry, but the body cites
+        # only S1 and S3: References are rebuilt from the body in code.
+        values, snapshot, opt = self.run_workflow(
+            draft_with([R1, R3, R5_TRUNCATED, SMITH])
+        )
+        refs = values["draft"].split("## References", 1)[1]
+        self.assertIn("[S1]", refs)
+        self.assertIn("[S3]", refs)
+        self.assertNotIn("[S5]", values["draft"])
+        self.assertNotIn("Smith, J.", values["draft"])
+        self.assertTrue(values["evaluation"]["references_ok"])
         self.assertEqual(opt.messages, [])
         self.assertEqual(snapshot.next, ("human_review_node",))
-        self.assertFalse(values["evaluation"]["references_ok"])
-        self.assertFalse(values["evaluation"]["passed"])
-        self.assertIn(
-            "Needs your manual verification", values["evaluation"]["feedback"]
-        )
 
     def test_44_manual_plus_other_failure_keeps_optimizer_flow(self):
+        body = BODY + " One study agrees (Smith, 2020)."
         _, snapshot, opt = self.run_workflow(
-            draft_with([R1, R3, R5_TRUNCATED]), follows_description=False
+            draft_with([R1, R3], body), follows_description=False
         )
         self.assertEqual(len(opt.messages), 1)
         self.assertIn(
@@ -836,11 +842,12 @@ class RoutingTests(Base):
         self.assertEqual(snapshot.next, ("human_review_node",))
 
     def test_45_fixable_problem_goes_to_optimizer_with_fix_only(self):
-        _, _, opt = self.run_workflow(draft_with([R1, R3, SMITH]))
+        body = BODY + " More evidence [S9]."
+        _, _, opt = self.run_workflow(draft_with([R1, R3], body))
         self.assertEqual(len(opt.messages), 1)
         human = opt.messages[0][1].content
         self.assertIn("Reference instruction: FIX ONLY", human)
-        self.assertIn("Smith, J. (2021)", human)
+        self.assertIn("[S9] does not match any retrieved source", human)
 
     def test_46_optimizer_told_to_preserve_references_when_check_passes(self):
         complaint = "The references look invented; replace them."
