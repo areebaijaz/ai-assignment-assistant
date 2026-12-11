@@ -13,6 +13,7 @@ A single LLM prompt for an assignment usually gives one unchecked answer. It may
 This project turns assignment writing into a controlled workflow:
 
 - **Research first:** drafts are grounded in real web search results (Tavily), and the prompts forbid inventing references.
+- **References written by code, not by the AI:** the model only cites sources as `[S1]`, `[S2]`, …; the References list is built in Python from the exact Tavily titles and URLs, so titles cannot be altered or invented.
 - **Built-in quality check:** a separate evaluator checks every draft against the assignment's own requirements.
 - **Automatic improvement, with a limit:** failed drafts are revised up to a limit you choose.
 - **A human stays in control:** nothing is exported until you approve it, and your requested edits are applied as targeted changes rather than full rewrites.
@@ -27,7 +28,8 @@ This project turns assignment writing into a controlled workflow:
 - **Web research** with Tavily (5 results per search), used as context for writing and evaluation. The search query is capped at 1,000 characters (Tavily rejects queries over 1,500); the full description is still used for drafting and evaluation.
 - **Draft generation** with Google Gemini, following the required sections, word count and citation style.
 - **Structured evaluation** on four criteria (topic relevance, follows description, references match sources, methodology covered), with written feedback.
-- **Automated reference check:** search results are numbered as sources `[S1]`, `[S2]`, … and plain Python code (not the AI) checks every reference and citation against them. Problems it can fix go to the optimizer; anything a person must check is flagged for manual verification and is never rewritten automatically.
+- **References built in code:** search results are numbered as sources `[S1]`, `[S2]`, …. Gemini only cites them in the text; after every draft and revision, Python replaces any References section the model wrote with one built from the cited numbers, using the exact titles and URLs. Grouped citations such as `[S1, S5]` are supported.
+- **Automated reference check:** plain Python code (not the AI) also checks the in-text citations and the References list against the sources. Problems it can fix go to the optimizer; anything a person must check is flagged for manual verification and is never rewritten automatically.
 - **Automatic optimization loop** that revises failing drafts until they pass or the revision limit is reached.
 - **Human-in-the-loop review:** approve the draft, or request changes in your own words.
 - **Targeted edits:** your feedback changes only the parts you asked about; everything else stays as it was.
@@ -36,7 +38,8 @@ This project turns assignment writing into a controlled workflow:
 - **DOCX and PDF export** with formatting, a "Submission deadline" line, safe and unique file names, and download buttons.
 - **Privacy-minded deadline handling:** the deadline is only added to the exported files. It is never sent to Gemini or Tavily.
 - **Reliability:** retries for failed web searches and empty AI responses, friendly error messages in the UI, and a DOCX download that still works if PDF generation fails.
-- **142 automated tests** that run offline: Gemini and Tavily are mocked, and all data goes to temporary folders.
+- **Optional LangSmith tracing** to see every node, prompt, token count and cost of a run.
+- **146 automated tests** that run offline: Gemini and Tavily are mocked, LangSmith tracing is turned off, and all data goes to temporary folders.
 
 ---
 
@@ -84,9 +87,9 @@ flowchart TD
 |---|---|
 | `input_validation` | Checks that topic, subject, description and deadline are present and that the revision limit is at least 1. Invalid input goes straight to the end. |
 | `research_node` | Runs one Tavily search built from subject, topic and description, shortened at a word boundary to 1,000 characters if needed. Results are stored as numbered sources (`S1`, `S2`, …). Tavily failures raise `ResearchError` and are retried (up to 3 attempts). |
-| `generate_draft` | Writes the draft with Gemini from the requirements and research findings. It is told not to invent references, to cite sources as `[S#]` with their exact title and URL, and to flag missing evidence. |
+| `generate_draft` | Writes the draft with Gemini from the requirements and research findings. It is told to cite sources only as `[S#]` in the text, not to write a References section, and to flag missing evidence. The References list is then added in code (`attach_references`). |
 | `evaluate_node` | Scores the draft on four criteria with structured output and gives feedback. The references criterion is decided by the automated reference check. |
-| `optimize_node` | Revises the draft. In automatic rounds it fixes the evaluator's issues. In human rounds it applies only your requested changes. |
+| `optimize_node` | Revises the draft. In automatic rounds it fixes the evaluator's issues. In human rounds it applies only your requested changes. The References list is rebuilt in code after every revision. |
 | `evaluate_after_human_edit` | Re-evaluates a human-requested edit, then returns directly to your review. |
 | `human_review_node` / `get_feedback` | LangGraph `interrupt`s that pause the workflow for your decision and your feedback text. |
 | `export_assignment_node` | Exports the approved draft to DOCX and PDF. Export errors are shown in the UI instead of crashing the app. |
@@ -133,9 +136,19 @@ A draft **passes** only if all four criteria are true. If it fails and automatic
 
 ## Reference verification
 
-Reference checking is done by plain Python code, so the same draft and sources always give the same result.
+### References are built in code
 
-- **Numbered sources:** each Tavily result is stored as `S1`, `S2`, … with its title, URL and text snippet. Drafts are asked to cite them as `[S#]` and to list each one in References with its exact page title and URL.
+Copying titles and URLs is a job for code, not for a language model. Earlier versions asked Gemini to write the References list, and it sometimes shortened a title or invented one when the search result had none. Now:
+
+1. **Numbered sources:** each Tavily result is stored as `S1`, `S2`, … with its title, URL and text snippet.
+2. **The model only cites:** Gemini cites sources in the text as `[S1]`, or several at once as `[S1][S3]` or `[S1, S3]`, and is told not to write a References section.
+3. **Code writes the list:** after every draft and every revision, `attach_references` removes any References section the model wrote anyway, finds the cited numbers in order of first use, and adds a bulleted list with the exact title, website and URL of each one. Unknown numbers such as `[S9]` are skipped, never invented.
+4. **Sources without a title:** Tavily sometimes returns the page URL as the title. Such a title is treated as missing, so the model sees `(no title)` and the reference is listed by website and URL only.
+
+### The reference check (safety net)
+
+Reference checking is done by plain Python code, so the same draft and sources always give the same result. It checks the in-text citations and, as a safety net, the References list.
+
 - **Each References entry gets one verdict:**
 
 | Verdict | Meaning | Result |
@@ -151,6 +164,7 @@ Reference checking is done by plain Python code, so the same draft and sources a
 - **In-text citations** are checked too: unknown `[S#]` numbers, sources cited but not listed, and author-year citations that are not in the sources. A missing References section fails when the assignment asks for references.
 - **Possible citations** such as "(Smith, 2020)" that cannot be confirmed are flagged for manual verification instead of being ignored. Exact regulation and standard names such as "(GDPR, 2018)" are not treated as citations.
 - **Optimizer protection:** the optimizer is told that the automated check is the only authority on references. It keeps matched references unchanged, fixes only the listed problems, and never changes references marked for manual verification.
+- **Title tags:** tags such as `[PDF]` or `(PDF)` are removed from both the source title and the reference title before they are compared.
 - **Older sessions** saved before this check existed keep their previous behaviour.
 
 "Matched" only means a reference corresponds to the search evidence that was available. It is not an independent check of the full bibliography.
@@ -187,7 +201,7 @@ ai-assignment-assistant/
 │   ├── assignment_backend.py     # LangGraph workflow + UI wrapper functions
 │   ├── export_assignment.py      # DOCX / PDF export
 │   └── .env.example              # Template for your API keys
-├── tests/                        # 142 offline tests (unittest)
+├── tests/                        # 146 offline tests (unittest)
 │   ├── test_deadline.py
 │   ├── test_feedback_recovery.py
 │   ├── test_manual_script.py
@@ -246,6 +260,19 @@ TAVILY_API_KEY=your-tavily-api-key-here
 
 `src/.env` is listed in `.gitignore`. Never commit real keys.
 
+### Optional: LangSmith tracing
+
+The app works without LangSmith. To trace runs, add these to `src/.env` (see `src/.env.example`) and set `LANGSMITH_TRACING=true`:
+
+| Variable | Meaning |
+|---|---|
+| `LANGSMITH_TRACING` | `true` to send traces, `false` to turn tracing off |
+| `LANGSMITH_ENDPOINT` | LangSmith API URL |
+| `LANGSMITH_API_KEY` | Your [LangSmith](https://smith.langchain.com) API key |
+| `LANGSMITH_AGENT_ID` / `LANGSMITH_AGENT_ENVIRONMENT` | Where the traces are stored in your LangSmith workspace |
+
+Each run then shows every node, the prompts sent to Gemini, token counts and the cost. In our test runs, one assignment cost about **$0.004–$0.012 in Gemini tokens**, depending on the number of revision rounds (Tavily usage is billed separately).
+
 ---
 
 ## Running the app
@@ -273,9 +300,9 @@ Each run makes real calls to the Gemini and Tavily APIs using your keys.
 uv run python -m unittest discover -s tests -v
 ```
 
-**142 tests pass** in the latest verified run. The tests are fully offline:
+**146 tests pass** in the latest verified run. The tests are fully offline:
 
-- Gemini and Tavily are replaced with scripted fakes, and the workflow tests block outbound network connections.
+- Gemini and Tavily are replaced with scripted fakes, LangSmith tracing is turned off, and the workflow tests block outbound network connections.
 - Every test uses a temporary SQLite database and output folder, so your real `chatbot.db` and `output/` are never touched.
 - They run the **real** LangGraph graph (nodes, routing, interrupts, retries) and the **real** Streamlit app through `AppTest`.
 
@@ -287,7 +314,8 @@ They cover:
 - empty-output retries
 - Tavily failures and retries
 - the Tavily search-query length limit
-- reference verification (verdicts, in-text and possible citations, routing and optimizer instructions)
+- References built in code (order of first use, grouped citations like `[S1, S5]`, sources without a title, unknown numbers)
+- reference verification (verdicts, `[PDF]` title tags, in-text and possible citations, routing and optimizer instructions)
 - export success and failure paths
 - file naming
 - deadline handling
@@ -310,8 +338,11 @@ This runs the complete workflow (generate → request changes → feedback → a
 
 - The exporter handles common Markdown (headings, lists, bold, italic, inline code). Tables, links, horizontal rules and nested lists are exported as plain text.
 - If the first generation fails (for example, the AI service is temporarily overloaded), start the assignment again from the form. The app shows a friendly error but cannot resume that run.
+- Temporary Gemini overload errors (HTTP 503) are not retried automatically yet.
 - Refreshing the page *while* the first draft is being generated loses that run.
 - The reference check only sees Tavily's short text snippets, not full articles, so some references can only be marked for manual verification.
+- When Tavily returns no page title, the reference is listed by website and URL only; check the title yourself.
+- Citation ranges such as `[S1-S3]` are not recognised; the model is asked to cite each source number.
 - Organisation, product and place names followed by a year (e.g. "(Visa, 2023)") are flagged as possible citations for you to check.
 - Author-year citations without a year, such as "(Smith, n.d.)", are not checked in the text.
 - Drafts are AI-generated starting points. Always review and verify the content and sources before submitting academic work.
